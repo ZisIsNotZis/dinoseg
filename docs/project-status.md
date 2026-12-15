@@ -1,60 +1,50 @@
-# dinoseg project status
+# dinoseg verification record · 2026-12-16
 
-## Classification
+[Usage](../README.md) · [看板](../dashboard.html)
 
-Reference implementation, published as-is: interactive segmentation /
-region-masking tooling built on **frozen DINOv3 ViT-S/16 patch tokens** for
-industrial machine vision. Three successive snapshots of one Python GUI app
-(`dinoseg.py` → `dinoseg2.py` → `dinoseg3.py`); no package, no tests.
+The baseline at 41269cbc was a GUI-only reference. Use dinoseg3.py for both
+review and PNG export. The two older snapshots are historical.
 
-## Status
+## What was checked
 
-**Reference implementation — not maintained as a product.** `dinoseg3.py` is the
-canonical, runnable version: it loads DINOv3 via `torch.hub`, extracts 40×40
-patch tokens, lets the user click labels into sidecar files, and renders kNN and
-linear-probe masks in an OpenCV grid GUI. `dinoseg2.py` and `dinoseg.py` are
-earlier iterations, kept for provenance only. `dinoseg2.py` cannot run
-as-archived (missing `util.py`). No accuracy metric, no benchmark and no export
-path were ever implemented — the tool draws to screen and that is all.
+Python 3.12.16, torch 2.15.0, OpenCV 4.11, NumPy 1.26.4, one CPU thread
+per library. The temporary test environment reused the host NVIDIA libraries.
+The local Meta checkout at 6876159 exposes a 384-dimensional ViT-S/16
+constructor. Construction with pretrained=False succeeded. The application
+imports the backbone directly to avoid unrelated hubconf dependencies and loads
+the local state dictionary strictly after checking the SHA256 prefix 08c60483.
+The prefix is a variant check, not proof of permission or provenance.
 
-## Evidence
+Run `python -m unittest -v` with default settings. With a desktop,
+`DINO_TEST_WINDOW=1 python -m unittest -v` uses a real OpenCV window with
+injected callbacks and keys. Both use temporary images and controlled features.
+The fixture swaps two orthogonal vectors between left and right halves. A
+position-only predictor would fail. Both predictors transferred labels to the
+opposite side, and the tests checked all pixels in the 31×61 target PNG.
+Further checks cover RGB normalization with a stub, edit invalidation, class
+count 7, origin encoding, 99 points, malformed files, cache reuse and refusal
+to overwrite outputs. No physical mouse input or browser inspection.
 
-- `dinoseg3.py` — canonical. `Lazy`/`Cache` mtime-invalidated cache graph;
-  `EmbModel()` (`torch.hub.load(DINO_HUB, 'dinov3_vits16', source='local',
-  weights=EMBF)`); `KnnPrd` (cosine vote, `< .8` → background) and `LinPrd`
-  (`torch.nn.Linear(384, CLS)`, Adam 10×200).
-- `dinoseg2.py` — second iteration; `Fulbl`/`Prd` predictors, float16 disk
-  cache (`.40,40,384e`) with migration from float32, matplotlib `rainbow`
-  overlay. Imports `from util import vcache, chunk`, and **`util.py` is absent
-  from the archive** → not runnable as copied.
-- `dinoseg.py` — first iteration; everything inline, in-memory `vcache`,
-  `ctypes` `mmap` of `libc.so.6` for label files, one linear layer retrained on
-  every click.
-- Shared on-disk contract across all three: `<image>.<H>,<W>,<EMB><dtype>` for
-  cached patch tokens and `<image>.99,3B` for up to 99 `(y, x, class)` labels.
-- The load uses the exact checkpoint
-  `dinov3_vits16_pretrain_lvd1689m-08c60483.pth`, the same file the author's
-  `dino.py` repo converts to GGUF (`convert_dinov3_vit_to_hf.py`), and the
-  original `dinoseg3.py` defaulted to the same `/home/z/gguf/` weights
-  directory as `dino.py`'s own tools.
-- Genericisation applied for publication: the hard-coded weights path became
-  `DINO_WEIGHTS` and the hard-coded hub dir became `DINO_HUB`
-  (`os.getenv`/`getenv`, default `dinov3`); the no-op env-override predicate in
-  `dinoseg.py` (`i is os.environ`) was corrected to `i in os.environ`.
-- `python3 -m py_compile` passes for all three files (Python 3.12.3).
+## Interpretation and remaining test
 
-## Boundaries
+RGB inputs are resized to 640×640 by default and normalized with ImageNet
+statistics. One nearest labelled vector wins at cosine ≥0.8. Below that
+threshold the patch becomes background. The linear probe fits 200 Adam steps
+with a fixed zero background logit. Include negative points to constrain it.
+Both modes resize discrete patch IDs by nearest neighbor. Thin defects,
+mixed patches and changes in lighting may defeat transfer. Confidence ranks
+images for review and is not a calibrated probability of correctness.
 
-- No CLI, no headless mode, no mask export; the only output is an OpenCV window.
-- No tests, no CI, no packaging. Source is licensed under GNU AGPL-3.0-only;
-  see `LICENSE`.
-- No quantitative result of any kind: no IoU/Dice, no dataset, no comparison to
-  fine-tuned segmentation models. Do not cite an accuracy figure.
-- No code sharing with `dino.py`: no import, no common library, no runtime
-  dependency. They are siblings (PyTorch interactive labeller vs. ggml/GGUF
-  extractor), not one a successor of the other.
-- `CLS` defaults to 1 and the model is loaded through a local `dinov3`
-  checkout, so the tool is environment-sensitive; `dinoseg2.py`'s linear path
-  carries a `cnf < 0` threshold bug that makes its confidence cut a no-op.
-- The script writes sidecar cache/label files next to the input images; on a
-  read-only or shared dataset directory it fails.
+No approved checkpoint was located. The configured reachable service listed
+only Qwen4-35B-A3B. No remote image submission or pretrained inference took
+place. The original local PyTorch path remains in the script. Running it for
+project experiments requires resolving the API-only constraint or providing a
+compatible approved feature endpoint. No API client is currently used.
+
+When available, use two writable public images with the same object in
+different positions. Record source, checkpoint hash, grid and clicks. Verify
+both overlays on the untouched target, correct a false positive, reopen and
+compare exported IDs. For accuracy, freeze the click protocol before scoring
+held-out annotated images. Report foreground IoU and Dice by image, including
+empty cases and failures. No accuracy or production-readiness claim follows
+from the fixture.

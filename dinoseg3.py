@@ -1,221 +1,334 @@
-#!/bin/env python3.12
-from os import environ, getenv, stat
-from sys import argv  # noqa
-from typing import Generic, TypeVar, Callable, ParamSpec
-from dataclasses import dataclass
+"""Interactive patch labelling and batch mask export."""
 
-from matplotlib.cm import rainbow  # noqa
+import argparse
+import hashlib
+import os
+import sys
+from functools import cache, lru_cache
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
 import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
-import torchvision.transforms.functional as TF
 
-CVSI = CVSC = 0
-CVS = CLS = CVSH = CVSW = 1
-EMBF = getenv('DINO_WEIGHTS', 'dinov3_vits16_pretrain_lvd1689m-08c60483.pth')
-DINO_HUB = getenv('DINO_HUB', 'dinov3')
-EMBH = EMBW = 40
-globals().update((i, type(j)(environ[i])) for i, j in globals().items() if i.isupper() and i in environ)
-T = TypeVar('T')
-P = ParamSpec('P')
+H, W = (int(os.getenv(k, "40")) for k in ("EMBH", "EMBW"))
+CLS = int(os.getenv("CLS", "1"))
+HUB = Path(os.getenv("DINO_HUB", "dinov3"))
+WEIGHTS = Path(
+    os.getenv("DINO_WEIGHTS", "dinov3_vits16_pretrain_lvd1689m-08c60483.pth")
+)
 
 
-@dataclass
-class Lazy(Generic[T]):
-    t: Callable[[], float]
-    f: Callable[[], T]
-    _t = -1
-    _ = None
-
-    def __call__(self) -> T:
-        if self._t < (_ := self.t()):
-            self._ = self.f()
-            self._t = _
-        return self._
+def save(path, data):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        name = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.close()
+            name.replace(path)
+        finally:
+            name.unlink(missing_ok=True)
 
 
-def Cache(f: Callable[P, T]) -> Callable[P, T]:
-    def _(*arg: P.args, cache={}, **kwarg: P.kwargs) -> T:
-        if (_ := cache.get(arg)) is None:
-            _ = cache[arg] = f(*arg, **kwarg)
-        return _
-
-    return _
+def labels_path(path):
+    return Path(f"{path}.99,3B")
 
 
-def mtime(f: str) -> float:
-    try:
-        return stat(f).st_mtime
-    except FileNotFoundError:
-        return 0
+def read_labels(path):
+    src = labels_path(path)
+    points = {}
+    if src.exists():
+        data = src.read_bytes()
+        if len(data) != 297:
+            raise ValueError(f"{src}: expected 297 bytes")
+        for y, x, c in np.frombuffer(data, np.uint8).reshape(99, 3).tolist():
+            if (y, x, c) == (0, 0, 0):
+                continue
+            if (y, x, c) == (0, 0, 255):  # escape the old empty slot
+                c = 0
+            if y >= H or x >= W or c > CLS:
+                raise ValueError(f"{src}: check CLS, EMBH and EMBW")
+            points[y, x] = c
+    return points
 
 
-def color(a: torch.Tensor) -> torch.Tensor:
-    return torch.where(a[..., None] < CLS, torch.from_numpy(rainbow(a / CLS)[..., 3]).mul_(128).byte(), 0)
+def write_labels(path, points):
+    if len(points) > 99:
+        raise ValueError("99 patches per image. Middle-click to remove a point.")
+    data = np.zeros((99, 3), np.uint8)
+    for i, ((y, x), c) in enumerate(points.items()):
+        data[i] = y, x, 255 if (y, x, c) == (0, 0, 0) else c
+    save(labels_path(path), data.tobytes())
 
 
-@Cache
-def mmap(f: str) -> torch.Tensor:
-    return torch.from_file(f, True, (_ := np.array(f.split('.')[-1][:-1].split(','), int)).prod(), dtype=torch.from_numpy(np.empty((), f[-1])).dtype).reshape(_.tolist())
+@lru_cache(4)
+def image(path):
+    img = cv2.imread(str(path))
+    if img is None:
+        raise ValueError(f"Cannot read {path}")
+    return img
 
 
-def fromfile(f: str) -> torch.Tensor:
-    return torch.from_numpy(np.fromfile(f, f.split('.')[-1])[0])
+@cache
+def checkpoint():
+    if not WEIGHTS.is_file():
+        raise ValueError(
+            f"Set DINO_WEIGHTS to the approved ViT-S/16 checkpoint: {WEIGHTS}"
+        )
+    with WEIGHTS.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not digest.startswith("08c60483"):
+        raise ValueError("Expected ViT-S/16 LVD-1689M SHA256 prefix 08c60483")
+    return digest
 
 
-def tofile(a: torch.Tensor, f: str) -> torch.Tensor:
-    (_ := a.numpy()).tofile(f + '.' + ','.join(map(str, a.shape)) + _.dtype.char)
-    return a
+@cache
+def backbone():
+    if not (HUB / "dinov3/hub/backbones.py").is_file():
+        raise ValueError("Set DINO_HUB to a local facebookresearch/dinov3 checkout")
+    sys.path.insert(0, str(HUB.resolve()))
+    from dinov3.hub.backbones import dinov3_vits16
+
+    model = dinov3_vits16(pretrained=False)
+    model.load_state_dict(torch.load(WEIGHTS, map_location="cpu", weights_only=True))
+    return model.requires_grad_(False).eval()
 
 
-def append(a: torch.Tensor, *i: int) -> None:
-    a[a.any(1).numpy().argmin()] = torch.as_tensor(i)
+def extract(path):
+    rgb = cv2.cvtColor(image(path), cv2.COLOR_BGR2RGB)
+    x = torch.from_numpy(rgb).permute(2, 0, 1)[None].float() / 255
+    x = F.interpolate(x, (H * 16, W * 16), mode="bilinear", antialias=True)
+    x = (x - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]) / torch.tensor(
+        [0.229, 0.224, 0.225]
+    )[None, :, None, None]
+    return (
+        backbone()
+        .forward_features(x)["x_norm_patchtokens"][0]
+        .reshape(H, W, 384)
+        .half()
+    )
 
 
-def strip(a: torch.Tensor) -> torch.Tensor:
-    return a[:a.any(1).numpy().argmin()]
+@lru_cache(16)
+def features(path):
+    # Separate RGB features from the historical BGR caches.
+    with path.open("rb") as stream:
+        key = hashlib.file_digest(stream, "sha256").hexdigest()
+    dest = Path(f"{path}.rgb-{checkpoint()[:12]}-{key[:16]}.{H},{W},384e")
+    if dest.exists() and dest.stat().st_size == H * W * 384 * 2:
+        a = torch.from_numpy(np.fromfile(dest, np.float16).reshape(H, W, 384))
+    else:
+        a = extract(path)
+        save(dest, a.numpy().tobytes())
+    return F.normalize(a.float(), dim=-1)
 
 
-@Cache
-def Img(f: str) -> Lazy[torch.Tensor]:
-    return Lazy(lambda: mtime(f), lambda: TF.resize(torch.from_numpy(cv2.imread(f)).permute(2, 0, 1), [EMBH * 16, EMBW * 16]))
+class Batch:
+    def __init__(self, paths):
+        self.paths = paths
+        self.points = {p: read_labels(p) for p in paths}
+        self.samples = self.linear = None
 
+    def edit(self, path, pos, label):
+        points = self.points[path].copy()
+        if label is None:
+            points.pop(pos, None)
+        else:
+            points[pos] = label
+        if points != self.points[path]:
+            write_labels(path, points)
+            self.points[path] = points
+            self.samples = self.linear = None
 
-@Cache
-def EmbModel() -> Lazy[torch.nn.Module]:
-    return Lazy(lambda: mtime(EMBF), lambda: torch.hub.load(DINO_HUB, EMBF.split('_pretrain')[0], source='local', weights=EMBF).requires_grad_(False).eval())
+    def training(self):
+        if self.samples is None:
+            xs, ys = [], []
+            for p, points in self.points.items():
+                if points:
+                    grid = features(p)
+                    xs.extend(grid[pos].clone() for pos in points)
+                    ys.extend(points.values())
+            if not xs:
+                raise ValueError("Click at least one patch before exporting.")
+            self.samples = torch.stack(xs), torch.tensor(ys)
+        return self.samples
 
-
-@Cache
-def Emb(f: str) -> Lazy[torch.Tensor]:
-    return Lazy(lambda: max(Img(f).t(), EmbModel().t()), lambda: F.normalize((tofile(EmbModel()().forward_features(TF.normalize(Img(f)() / 255, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])[None])['x_norm_patchtokens'][0].half().unflatten(0, (EMBH, -1)), f) if mtime(f'{f}.{EMBH},{EMBW},384e') < max(Img(f).t(), EmbModel().t()) else fromfile(f'{f}.{EMBH},{EMBW},384e')).float(), 2, 2))
-
-
-@Cache
-def Lbl(f: str) -> Lazy[torch.Tensor]:
-    return Lazy(lambda: mtime(f'{f}.99,3B'), lambda: mmap(f'{f}.99,3B'))
-
-
-@Cache
-def Xy() -> Lazy[tuple[torch.Tensor, torch.Tensor]]:
-    return Lazy(lambda: max(Lbl(f).t() for f in argv), lambda: (torch.cat([Emb(f)()[*strip(Lbl(f)()[:, :2]).T.long()] for f in argv if Lbl(f).t()]), torch.cat([strip(Lbl(f)())[:, 2] for f in argv if Lbl(f).t()]).long()))
-
-
-@Cache
-def LinModel() -> Lazy[torch.nn.Module]:
-    def _(_) -> torch.nn.Module:
-        x, y = Xy()()
-        m = torch.nn.Linear(384, CLS)
-        o = torch.optim.Adam(m.parameters(), .2, weight_decay=1e-3)
-        for _ in range(10):
+    def logits(self, path):
+        if self.linear is None:
+            x, y = self.training()
+            model = torch.nn.Linear(384, CLS)
+            torch.nn.init.zeros_(model.weight)
+            torch.nn.init.zeros_(model.bias)
+            opt = torch.optim.Adam(model.parameters(), 0.2, weight_decay=1e-3)
             for _ in range(200):
-                (_ := torch.nn.functional.cross_entropy(torch.constant_pad_nd(m(x), (0, 1)), y)).backward()
-                o.step()
-                o.zero_grad()
-            print('los', _)
-        return m.requires_grad_(False).eval()
+                opt.zero_grad()
+                F.cross_entropy(F.pad(model(x), (0, 1)), y).backward()
+                opt.step()
+            self.linear = model.requires_grad_(False)
+        return F.pad(self.linear(features(path)), (0, 1))
 
-    return Lazy(Xy().t, _)
+    def mask(self, path, mode):
+        x, y = self.training()
+        if mode == "linear":
+            return self.logits(path).argmax(-1).byte().numpy()
+        best = torch.full((H, W), -torch.inf)
+        pred = torch.full((H, W), CLS)
+        for vectors, labels in zip(x.split(256), y.split(256)):
+            score, idx = (features(path) @ vectors.T).max(-1)
+            pred = torch.where(score > best, labels[idx], pred)
+            best = torch.maximum(best, score)
+        return pred.masked_fill(best < 0.8, CLS).byte().numpy()
 
+    def sort(self):
+        def confidence(p):
+            return self.logits(p).softmax(-1).amax(-1).mean().item()
 
-@Cache
-def KnnLogit(f: str) -> Lazy[torch.Tensor]:
-    return Lazy(lambda: max(Emb(f).t(), Xy().t()), lambda: Emb(f)() @ Xy()()[0].T)
+        self.paths.sort(key=confidence)
 
-
-@Cache
-def KnnPrd(f: str, resize=False) -> Lazy[torch.Tensor]:
-    return Lazy(KnnLogit(f).t, lambda: Xy()()[1][(_ := TF.resize(KnnLogit(f)().permute(2, 0, 1), [EMBH * 16, EMBW * 16] if resize else [EMBH, EMBW]).max(0))[1]].masked_fill_(_[0] < .8, CLS))
-
-
-@Cache
-def LinLogit(f: str) -> Lazy[torch.Tensor]:
-    return Lazy(lambda: max(Emb(f).t(), LinModel().t()), lambda: LinModel()()(Emb(f)()))
-
-
-@Cache
-def LinPrd(f: str, resize=False) -> Lazy[torch.Tensor]:
-    return Lazy(LinLogit(f).t, lambda: TF.resize(torch.constant_pad_nd(LinLogit(f)(), (0, 1)).permute(2, 0, 1), [EMBH * 16, EMBW * 16] if resize else [EMBH, EMBW]).argmax(0))
-
-
-def draw() -> None:
-    img = torch.stack([Img(f)() for f in argv[CVSI:CVSI + CVSH * CVSW]]).permute(0, 2, 3, 1)
-    match CVS:
-        case 1:
-            for i, f in enumerate(argv[CVSI:CVSI + CVSH * CVSW]):
-                img[i] = (img[i] >> 1) & color(KnnPrd(f, True)())
-        case 2:
-            for i, f in enumerate(argv[CVSI:CVSI + CVSH * CVSW]):
-                img[i] = (img[i] >> 1) & color(LinPrd(f, True)())
-    cv2.imshow('lb', img.unflatten(0, (CVSH, -1)).transpose(1, 2).flatten(0, 1).flatten(1, 2).numpy())
-
-
-def cb(i: str | int, x=0, y=0, *_) -> None:
-    global CVSI, CVSH, CVSW, CVSC, CVS
-    match i:
-        case '1':
-            CVSC = 0 % CLS
-        case '2':
-            CVSC = 1 % CLS
-        case '3':
-            CVSC = 2 % CLS
-        case '4':
-            CVSC = 3 % CLS
-        case 'w':
-            if CVSH > 1:
-                CVSH -= 1
-                draw()
-        case 's':
-            if (CVSH + 1) * CVSW <= len(argv):
-                CVSH += 1
-                CVSI = min(CVSI, len(argv) - CVSH * CVSW)
-                draw()
-        case 'a':
-            if CVSW > 1:
-                CVSW -= 1
-                draw()
-        case 'd':
-            if CVSH * (CVSW + 1) <= len(argv):
-                CVSW += 1
-                CVSI = min(CVSI, len(argv) - CVSH * CVSW)
-                draw()
-        case '\t':
-            if CVSI > 0:
-                CVSI = max(CVSI - 2 * CVSH * CVSW, 0)
-                draw()
-        case 'q':
-            if CVSI > 0:
-                CVSI = max(CVSI - CVSH * CVSW, 0)
-                draw()
-        case 'e':
-            if CVSI < len(argv) - CVSH * CVSW:
-                CVSI = min(CVSI + CVSH * CVSW, len(argv) - CVSH * CVSW)
-                draw()
-        case 'r':
-            if CVSI < len(argv) - CVSH * CVSW:
-                CVSI = min(CVSI + 2 * CVSH * CVSW, len(argv) - CVSH * CVSW)
-                draw()
-        case '\x1b':
-            exit()
-        case 'f':
-            argv[:] = [argv[i] for i in torch.cat([LinLogit(f)().log_softmax(3).max(3)[0].mean((1, 2)) for f in argv]).argsort()]
-            CVSI = 0
-            draw()
-        case 'v':
-            CVS = (CVS + 1) % 3
-            draw()
-        case cv2.EVENT_LBUTTONDOWN:
-            append(Lbl(argv[CVSI + y // 16 // EMBH * CVSW + x // 16 // EMBW])(), y // 16 % EMBH, x // 16 % EMBW, CVSC)
-            draw()
-        case cv2.EVENT_RBUTTONDOWN:
-            append(Lbl(argv[CVSI + y // 16 // EMBH * CVSW + x // 16 // EMBW])(), y // 16 % EMBH, x // 16 % EMBW, CLS)
-            draw()
+    def export(self, folder, mode):
+        outputs = [folder / (p.name + ".mask.png") for p in self.paths]
+        if len(set(outputs)) != len(outputs) or any(p.exists() for p in outputs):
+            raise ValueError(
+                "Duplicate output name or existing mask. Use distinct names and a fresh directory."
+            )
+        self.training()
+        folder.mkdir(parents=True, exist_ok=True)
+        for p, out in zip(self.paths, outputs):
+            mask = cv2.resize(
+                self.mask(p, mode),
+                image(p).shape[1::-1],
+                interpolation=cv2.INTER_NEAREST,
+            )
+            ok, data = cv2.imencode(".png", mask)
+            if not ok:
+                raise ValueError(f"Cannot encode {out}")
+            with out.open("xb") as stream:
+                stream.write(data)
 
 
-del argv[0]
-cv2.namedWindow('lb', cv2.WINDOW_GUI_NORMAL)
-cv2.setMouseCallback('lb', cb)
-draw()
-while True:
-    cb(chr(cv2.waitKey()))
+def gui(batch):
+    paths = batch.paths
+    rows, cols = int(os.getenv("CVSH", "1")), int(os.getenv("CVSW", "1"))
+    if min(rows, cols) < 1 or rows * cols > len(paths):
+        raise ValueError("CVSH × CVSW must fit the batch")
+    start = selected = 0
+    modes = ["off", "knn", "linear"]
+    mode = int(os.getenv("CVS", "1")) % 3
+    width, height = W * 16, H * 16
+    palette = np.array(
+        [(40, 180, 255), (255, 170, 30), (120, 235, 70), (220, 80, 220), (0, 0, 0)],
+        np.uint8,
+    )
+    if CLS > 4:
+        hsv = np.array([[(i * 67 % 180, 190, 255) for i in range(CLS)]], np.uint8)
+        palette = np.vstack([cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0], palette[-1]])
+    pending = []
+
+    def mouse(event, x, y, *_):
+        if event in (1, 2, 3) and 0 <= x < cols * width and 0 <= y < rows * height:
+            p = paths[start + y // height * cols + x // width]
+            pending.append(
+                (p, (y // 16 % H, x // 16 % W), {1: selected, 2: CLS, 3: None}[event])
+            )
+
+    def tile(p):
+        img = cv2.resize(image(p), (width, height))
+        if mode and any(batch.points.values()):
+            mask = cv2.resize(
+                batch.mask(p, modes[mode]),
+                (width, height),
+                interpolation=cv2.INTER_NEAREST,
+            )
+            blend = cv2.addWeighted(img, 0.55, palette[mask], 0.45, 0)
+            img[mask != CLS] = blend[mask != CLS]
+        for (y, x), c in batch.points[p].items():
+            center = x * 16 + 8, y * 16 + 8
+            cv2.circle(img, center, 6, (255, 255, 255), -1)
+            cv2.circle(img, center, 4, palette[c if c < CLS else -1].tolist(), -1)
+        return img
+
+    cv2.namedWindow("lb", cv2.WINDOW_AUTOSIZE | cv2.WINDOW_GUI_NORMAL)
+    cv2.setMouseCallback("lb", mouse)
+    dirty = True
+    notice = ""
+    try:
+        while True:
+            if dirty:
+                tiles = [tile(p) for p in paths[start : start + rows * cols]]
+                cv2.imshow(
+                    "lb",
+                    np.vstack(
+                        [
+                            np.hstack(tiles[i : i + cols])
+                            for i in range(0, len(tiles), cols)
+                        ]
+                    ),
+                )
+                cv2.setWindowTitle(
+                    "lb",
+                    f"{modes[mode]} | class {selected + 1} | {start + 1}/{len(paths)} | {paths[start].name} {notice}",
+                )
+                dirty = False
+            key = cv2.waitKey(40)
+            notice = ""
+            while pending:
+                try:
+                    batch.edit(*pending.pop(0))
+                except (ValueError, OSError) as exc:
+                    notice = str(exc)
+                    print(notice)
+                dirty = True
+            if key == 27 or cv2.getWindowProperty("lb", cv2.WND_PROP_VISIBLE) < 1:
+                break
+            if key < 0:
+                continue
+            k = chr(key & 255)
+            if k in "1234":
+                selected = (int(k) - 1) % CLS
+            elif k in "[]":
+                selected = (selected + (1 if k == "]" else -1)) % CLS
+            elif k == "v":
+                mode = (mode + 1) % 3
+            elif k == "f" and any(batch.points.values()):
+                batch.sort()
+                start = 0
+            elif k in "qer\t":
+                start += {"q": -1, "e": 1, "r": 2, "\t": -2}[k] * rows * cols
+            elif k in "wsad":
+                r = max(1, rows + (k == "s") - (k == "w"))
+                c = max(1, cols + (k == "d") - (k == "a"))
+                if r * c <= len(paths):
+                    rows, cols = r, c
+            start = min(max(start, 0), len(paths) - rows * cols)
+            dirty = True
+    finally:
+        cv2.destroyAllWindows()
+
+
+def main(args=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("images", nargs="+", type=Path)
+    parser.add_argument("--export", type=Path, metavar="DIR")
+    parser.add_argument("--predictor", choices=["knn", "linear"], default="knn")
+    opts = parser.parse_args(args)
+    torch.set_num_threads(1)
+    cv2.setNumThreads(1)
+    try:
+        if not (1 <= CLS <= 254 and 1 <= H <= 256 and 1 <= W <= 256):
+            raise ValueError("Use CLS=1..254 and EMBH, EMBW=1..256")
+        if len({p.resolve() for p in opts.images}) != len(opts.images):
+            raise ValueError("Pass each image only once.")
+        batch = Batch(opts.images)
+        if opts.export:
+            batch.export(opts.export, opts.predictor)
+        else:
+            checkpoint()
+            gui(batch)
+    except (ValueError, OSError, RuntimeError, cv2.error) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

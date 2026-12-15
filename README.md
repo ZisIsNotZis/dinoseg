@@ -6,145 +6,55 @@ English | [简体中文](README.zh-CN.md)
 
 # dinoseg
 
-**Click a few pixels. Get masks across the whole batch.**
+Label foreground and background on a few images and propagate patch labels across a batch using frozen DINOv3 features. This research tool targets recurring patterns in industrial inspection. Accuracy on real images is unmeasured.
 
-dinoseg is an interactive segmentation labeller built on **frozen DINOv3 ViT-S/16 patch features**. Point at a handful of pixels in a few images and a classifier over those features paints the mask on every image in the set — no fine-tuning, no labelled dataset, no GPU cluster.
-
-> **Status: research reference implementation.** It runs from source on Python 3.12, is GUI-only, and has no packaging, tests, CI, or mask export. The full inventory of what is and is not here lives in [`docs/project-status.md`](docs/project-status.md).
-
-## Why it exists
-
-Industrial inspection usually gives you many images and almost no masks. Fine-tuning a segmentation network needs labels you do not have; colour thresholds break the moment the lighting or the part changes. Frozen DINOv3 patch tokens are good enough that a linear probe or a nearest-neighbour vote over a few clicked patches generalises across a batch, so the human effort is a few clicks instead of an annotation campaign. `dinoseg` is the small OpenCV GUI that tests that idea.
+[Dashboard in Chinese](dashboard.html) · [Evidence and limits](docs/project-status.md)
 
 ## Quick start
 
-You need Python 3.12 and the usual scientific stack:
+Use Python 3.12, writable copies of images and an authorized ViT-S/16 LVD-1689M checkpoint from [Meta](https://github.com/facebookresearch/dinov3). Place it at the path below. Skip creation or cloning for existing installations. The window requires a desktop.
 
 ```bash
-pip install torch torchvision opencv-python numpy matplotlib
-```
-
-Two external pieces are required, because the scripts load DINOv3 through `torch.hub` in `source='local'` mode:
-
-1. **A local DINOv3 checkout** — a clone of
-   [facebookresearch/dinov3](https://github.com/facebookresearch/dinov3) whose
-   `hubconf.py` exposes `dinov3_vits16`. The scripts look for a directory named
-   `dinov3` in the working directory unless you point `DINO_HUB` elsewhere.
-2. **The ViT-S/16 LVD-1689M checkpoint**
-   (`dinov3_vits16_pretrain_lvd1689m-08c60483.pth`), downloaded from the
-   official DINOv3 model release.
-
-```bash
-git clone https://github.com/facebookresearch/dinov3.git
-
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install torch torchvision opencv-python numpy
+git clone https://github.com/facebookresearch/dinov3.git dinov3
 export DINO_HUB="$PWD/dinov3"
 export DINO_WEIGHTS="$PWD/dinov3_vits16_pretrain_lvd1689m-08c60483.pth"
-
-python3 dinoseg3.py img_0001.jpg img_0002.jpg img_0003.jpg
+python dinoseg3.py a.jpg b.jpg
 ```
 
-The first run extracts patch tokens for each image and caches them next to the image as sidecar files. Later runs reuse the cache until the image or the weights change.
+## Review
 
-### Controls
+Left-click foreground, right-click background and middle-click to erase. Clicking a patch again replaces its label. Mark both kinds, inspect another image and correct errors. White rims identify manual points. Each edit saves immediately.
 
-The window is a grid of up to `CVSH × CVSW` images.
+| Key | Action |
+|---|---|
+| 1–4 or [ and ] | Select modulo class count or cycle through all classes |
+| v | Nearest neighbor → linear → image with points |
+| f | Review lowest mean maximum linear probability first |
+| w / s and a / d | Decrease or increase rows and columns |
+| q / e and Tab / r | Back or forward one and two pages |
+| Esc | Exit |
 
-| Input | Action |
-| --- | --- |
-| `1`–`4` | pick the class to paint (modulo `CLS`) |
-| left click | label the patch under the cursor with the current class |
-| right click | label the patch as background/ignore |
-| `v` | cycle overlay: off → kNN prediction → linear probe |
-| `f` | sort images by current-prediction confidence |
-| `w` / `s` / `a` / `d` | shrink/grow the grid (rows/columns) |
-| `q` / `e` | page back/forward one screen; `Tab` / `r` two screens |
-| `Esc` | quit |
+## Headless export
 
-## What it can do now
+Include both labelled references and targets. At least one point is required. The window and export share predictors.
 
-- **Frozen DINOv3 features** — one forward pass per image, resized to 640×640, producing a 40×40×384 patch-token map.
-- **Click-to-label** — up to 99 labelled patches per image, stored as `(y, x, class)` triples beside the image.
-- **Two predictors** over the frozen features:
-  - **kNN vote** — cosine similarity against every labelled patch, with a 0.8 margin to background.
-  - **Linear probe** — `torch.nn.Linear(384, CLS)` trained with Adam on the clicked patches. Background is a padded logit fixed at `0`, so a patch falls back to background whenever all `CLS` class logits come out negative.
-- **Batch review** — grid navigation, class switching, confidence sorting and live overlay toggling.
-- **Incremental caches** — embeddings, labels and predictions are invalidated by the `mtime` of their inputs, so a click retrains only what depends on it.
-- **No masks on disk** — predictions are drawn to an OpenCV window and that is all; export is the biggest missing piece.
-
-## Architecture
-
-```
- image ──resize 640×640──► frozen DINOv3 ViT-S/16 ──► 40×40×384 patch tokens
-                                                              │
-                                                     sidecar cache (.40,40,384e)
-                                                              │
- clicks ──► sidecar labels (.99,3B) ──► kNN vote / linear probe ──► mask overlay
-                                                              │
-                                                   OpenCV grid window (no export)
+```bash
+python dinoseg3.py --export masks --predictor knn a.jpg b.jpg
+python dinoseg3.py --export probes --predictor linear a.jpg b.jpg
 ```
 
-Everything runs in-process from a single script. `dinoseg3.py` owns the `Lazy`/`Cache` graph: each value carries the timestamp of its inputs and recomputes only when one of them changes.
+Each output such as `masks/b.jpg.mask.png` is an original-size uint8 single-channel ID map. UI class 1 maps to 0 and background to `CLS` (default 1). It looks nearly black in a viewer. Duplicate names and existing files are rejected. Interrupted batches may leave files. Retry in a fresh directory.
 
-### The three scripts
+## On-disk contract
 
-| File | Role | State |
-| --- | --- | --- |
-| `dinoseg3.py` | **Canonical.** Lazy `mtime`-invalidated cache graph, self-contained, kNN **and** linear-probe predictors, no retrain on every redraw. | Usable |
-| `dinoseg2.py` | Second iteration: split helpers into `util.py`, float16 disk cache, added the kNN predictor, matplotlib colour map. | **Superseded; does not run as archived** (`util.py` is missing) |
-| `dinoseg.py` | First iteration: everything inline, in-memory cache, one linear layer retrained on every click, `ctypes` `mmap` label files. | **Superseded** |
+- `CLS=1..254`. Patch rows and columns `EMBH`, `EMBW` default to 40 each with 16×16 patches. Window rows and columns `CVSH`, `CVSW` default to 1.
+- `<image>.99,3B` stores 99 uint8 (row, column, class) triples. Zero triples are empty. (0,0,255) encodes class index zero at the origin, unreadable by older scripts. Keep class count, grid and image content fixed for existing labels. The format lacks this metadata. Use one editor at a time.
+- `<image>.rgb-weightDigest-imageDigest.40,40,384e` stores disposable float16 features. Legacy BGR caches are ignored. Restart when inputs change.
 
-They are three successive snapshots of the same program, not three interoperable tools. `dinoseg3.py` is the one to run.
-
-### On-disk contract
-
-| File | Contents |
-| --- | --- |
-| `<image>.40,40,384e` | float16 patch tokens, `40 × 40 × 384` |
-| `<image>.99,3B` | up to 99 labelled pixels, `(y, x, class)` as `uint8` |
-
-Both are written next to the source image. Delete them to start over. Nothing else is written.
-
-## How to develop
-
-There is no package and no test suite. Run the script from the repository root, keep `DINO_HUB` and `DINO_WEIGHTS` exported, and use a small set of images you can label by hand in a minute.
-
-- **Syntax check:** `python3 -m py_compile dinoseg3.py dinoseg2.py dinoseg.py`
-- **Configuration:** every upper-case global can be overridden by an environment variable of the same name (`globals().update(...)` at the top of each script) — for example `CLS=7` for the number of classes, `EMBH=40` / `EMBW=40` for the patch grid, or `CVSH` / `CVSW` for the window grid.
-- **Writable data directory:** the scripts write sidecar files next to the input images, so a read-only dataset mount will fail.
-- **Adding a predictor:** follow `KnnPrd` / `LinPrd` in `dinoseg3.py`; return a class-id map at patch resolution, then let the existing renderer resize it.
-
-## How to contribute
-
-Small, focused pull requests are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) first, and open an issue before starting anything larger than a bug fix or a docs correction. The most valuable contribution is a headless path that exports masks; the second is retiring the broken `dinoseg2.py` snapshot or restoring its missing `util.py`.
-
-## Roadmap
-
-### Implemented
-
-- DINOv3 ViT-S/16 patch-token extraction (`640×640 → 40×40×384`) with a float16 sidecar cache.
-- Click-to-label annotation stored in fixed-size sidecar files (max 99 points per image).
-- kNN cosine vote and linear-probe predictors over the frozen features.
-- Interactive grid navigation, class switching, confidence sorting and overlay toggling.
-- `mtime`-driven incremental recomputation in the canonical script.
-
-### Planned
-
-- **Mask export and a headless CLI** — the single biggest gap; write masks as PNG/NumPy instead of only drawing them.
-- **Packaging** — `pyproject.toml` and an installable entry point.
-- **Tests** — a small synthetic-image smoke test around the cache graph and the two predictors, plus a reproducible IoU/Dice measurement instead of an unmeasured quality claim.
-- **Cleanup** — retire `dinoseg2.py`/`dinoseg.py` or restore their missing helper so every file in the repository runs.
-- **Annotation workflow** — import/export click labels, multi-class defaults that make the first run useful (`CLS` currently defaults to `1`).
-
-### Future vision
-
-The useful version of this idea is a batch labeller: click a few representative patches, propagate the mask across an inspection set, correct the failures, and export the masks without ever training a segmentation network. `dinoseg` is the reference prototype for that loop, not a promise that this repository will become the product.
-
-## Known rough edges
-
-- `dinoseg2.py` imports `from util import vcache, chunk`, and `util.py` is absent from the archive.
-- `dinoseg.py` used `ctypes`/`libc` `mmap`, so it only worked on Linux/glibc.
-- The linear path in `dinoseg2.py` applies its confidence cut as `cnf < 0` on raw logits, which is effectively no cut. Fixed in `dinoseg3.py`.
-- Accuracy is not measured anywhere: no IoU/Dice, no dataset, no benchmark. The quality claim is "usable for interactive bootstrapping", nothing more.
+Run `python -m unittest -v` for synthetic checks. Earlier scripts are historical. Version 2 lacks util.py. See [contributing](CONTRIBUTING.md).
 
 ## Related work
 

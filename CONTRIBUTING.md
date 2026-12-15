@@ -1,6 +1,6 @@
 # Contributing to dinoseg
 
-`dinoseg` is a research reference implementation, not a packaged product. Small, focused contributions are welcome — bug fixes, documentation corrections, and a headless path that exports masks are the most useful things right now.
+`dinoseg` is a research reference implementation, not a packaged product. Small, focused contributions are welcome — bug fixes, documentation corrections, and reproducible quality evaluations are the most useful things right now.
 
 ## Before you start
 
@@ -17,7 +17,7 @@ python3 -m py_compile dinoseg3.py dinoseg2.py dinoseg.py
 python3 dinoseg3.py img_0001.jpg img_0002.jpg
 ```
 
-There is no test suite and no CI. A pull request that changes behaviour should say how it was checked by hand, with which images and settings. `dinoseg3.py` is the canonical script; changes to the older snapshots must keep them clearly marked as historical.
+Run `python3 -m unittest -v` for synthetic checks. A pull request that changes behaviour should say how it was checked by hand, with which images and settings. `dinoseg3.py` is the canonical script; changes to the older snapshots must keep them clearly marked as historical.
 
 ## Ground rules
 
