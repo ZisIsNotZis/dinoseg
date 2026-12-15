@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -120,6 +122,34 @@ class Workflow(unittest.TestCase):
         self.assertEqual(frames[1].shape, (640, 1280, 3))
         self.assertFalse(np.array_equal(frames[1][:, 640:], frames[2][:, 640:]))
         self.assertEqual(d.read_labels(self.a), {(0, 0): 0, (0, 39): 1})
+
+        # A fresh interpreter must recover both the GUI edits and the disk
+        # features, even when no extractor is available.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from unittest.mock import patch
+import dinoseg3 as app
+with patch.object(app, "checkpoint", return_value="fixture"), patch.object(
+    app, "extract", side_effect=AssertionError("unexpected cache miss")
+):
+    app.main()
+""",
+                "--export",
+                str(self.root / "reopened"),
+                "--predictor",
+                "linear",
+                *map(str, self.paths),
+            ],
+            cwd=Path(d.__file__).parent,
+            check=True,
+        )
+        restored = cv2.imread(str(self.root / "reopened/b.png.mask.png"), 0)
+        self.assertEqual(restored.shape, (31, 61))
+        self.assertTrue((restored[:, :31] == 1).all())
+        self.assertTrue((restored[:, 31:] == 0).all())
 
     def test_multiclass(self):
         with patch.object(d, "CLS", 7):

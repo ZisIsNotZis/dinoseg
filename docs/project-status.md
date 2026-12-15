@@ -21,6 +21,10 @@ injected callbacks and keys. Both use temporary images and controlled features.
 The fixture swaps two orthogonal vectors between left and right halves. A
 position-only predictor would fail. Both predictors transferred labels to the
 opposite side, and the tests checked all pixels in the 31×61 target PNG.
+After the GUI closes, a fresh Python process calls the linear export entry
+point with the fixture checkpoint identity and extraction disabled. It reads
+the two disk caches and the saved clicks, then the parent checks the entire
+target mask. This rules out accidental reuse of in-memory training data.
 Further checks cover RGB normalization with a stub, edit invalidation, class
 count 7, origin encoding, 99 points, malformed files, cache reuse and refusal
 to overwrite outputs. The nine tests also cover label metadata migration, context mismatches, external edits and automatic repair of truncated or altered caches. The edit check detects prior changes but does not lock out simultaneous writers. No physical mouse input or browser inspection.
