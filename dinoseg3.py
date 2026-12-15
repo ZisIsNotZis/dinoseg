@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 from functools import cache, lru_cache
@@ -36,6 +37,24 @@ def labels_path(path):
     return Path(f"{path}.99,3B")
 
 
+def image_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def label_context(path):
+    return {"sha256": image_digest(path), "CLS": CLS, "EMBH": H, "EMBW": W}
+
+
+def check_context(path):
+    meta = Path(f"{labels_path(path)}.json")
+    context = label_context(path)
+    if meta.exists() and json.loads(meta.read_text(encoding="utf8")) != context:
+        raise ValueError(
+            f"{path}: label context changed. Restore the image, CLS and grid or archive both label files."
+        )
+
+
 def read_labels(path):
     src = labels_path(path)
     points = {}
@@ -51,15 +70,23 @@ def read_labels(path):
             if y >= H or x >= W or c > CLS:
                 raise ValueError(f"{src}: check CLS, EMBH and EMBW")
             points[y, x] = c
+        if points:
+            check_context(path)
     return points
 
 
-def write_labels(path, points):
+def write_labels(path, points, expected=None):
     if len(points) > 99:
         raise ValueError("99 patches per image. Middle-click to remove a point.")
     data = np.zeros((99, 3), np.uint8)
     for i, ((y, x), c) in enumerate(points.items()):
         data[i] = y, x, 255 if (y, x, c) == (0, 0, 0) else c
+    current = read_labels(path)
+    if expected is not None and current != expected:
+        raise ValueError(f"{path}: labels changed on disk. Reopen before editing.")
+    meta = Path(f"{labels_path(path)}.json")
+    if points and (not current or not meta.exists()):
+        save(meta, json.dumps(label_context(path)).encode())
     save(labels_path(path), data.tobytes())
 
 
@@ -114,14 +141,22 @@ def extract(path):
 @lru_cache(16)
 def features(path):
     # Separate RGB features from the historical BGR caches.
-    with path.open("rb") as stream:
-        key = hashlib.file_digest(stream, "sha256").hexdigest()
-    dest = Path(f"{path}.rgb-{checkpoint()[:12]}-{key[:16]}.{H},{W},384e")
-    if dest.exists() and dest.stat().st_size == H * W * 384 * 2:
-        a = torch.from_numpy(np.fromfile(dest, np.float16).reshape(H, W, 384))
-    else:
-        a = extract(path)
-        save(dest, a.numpy().tobytes())
+    key = image_digest(path)
+    identity = f"rgb-v2-{checkpoint()}-{key}.{H},{W},384e".encode()
+    dest = Path(f"{path}.rgb-v2-{checkpoint()[:12]}-{key[:16]}.{H},{W},384e")
+    # A truncated or silently corrupted payload must never train a predictor.
+    if dest.exists() and dest.stat().st_size == H * W * 384 * 2 + 32:
+        raw = dest.read_bytes()
+        if hashlib.sha256(identity + raw[32:]).digest() == raw[:32]:
+            a = torch.from_numpy(
+                np.frombuffer(raw, np.float16, offset=32).copy().reshape(H, W, 384)
+            )
+            return F.normalize(a.float(), dim=-1)
+    a = extract(path)
+    if not torch.isfinite(a).all() or (a == 0).all(dim=-1).any():
+        raise ValueError(f"{path}: invalid patch features")
+    payload = a.numpy().tobytes()
+    save(dest, hashlib.sha256(identity + payload).digest() + payload)
     return F.normalize(a.float(), dim=-1)
 
 
@@ -138,7 +173,7 @@ class Batch:
         else:
             points[pos] = label
         if points != self.points[path]:
-            write_labels(path, points)
+            write_labels(path, points, expected=self.points[path])
             self.points[path] = points
             self.samples = self.linear = None
 

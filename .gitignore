@@ -26,3 +26,4 @@ build/
 dist/
 *.egg-info/
 *.rgb-*.*e
+*.99,3B.json

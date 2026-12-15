@@ -23,7 +23,7 @@ position-only predictor would fail. Both predictors transferred labels to the
 opposite side, and the tests checked all pixels in the 31×61 target PNG.
 Further checks cover RGB normalization with a stub, edit invalidation, class
 count 7, origin encoding, 99 points, malformed files, cache reuse and refusal
-to overwrite outputs. No physical mouse input or browser inspection.
+to overwrite outputs. The nine tests also cover label metadata migration, context mismatches, external edits and automatic repair of truncated or altered caches. The edit check detects prior changes but does not lock out simultaneous writers. No physical mouse input or browser inspection.
 
 ## Interpretation and remaining test
 

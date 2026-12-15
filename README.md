@@ -51,8 +51,8 @@ Each output such as `masks/b.jpg.mask.png` is an original-size uint8 single-chan
 ## On-disk contract
 
 - `CLS=1..254`. Patch rows and columns `EMBH`, `EMBW` default to 40 each with 16×16 patches. Window rows and columns `CVSH`, `CVSW` default to 1.
-- `<image>.99,3B` stores 99 uint8 (row, column, class) triples. Zero triples are empty. (0,0,255) encodes class index zero at the origin, unreadable by older scripts. Keep class count, grid and image content fixed for existing labels. The format lacks this metadata. Use one editor at a time.
-- `<image>.rgb-weightDigest-imageDigest.40,40,384e` stores disposable float16 features. Legacy BGR caches are ignored. Restart when inputs change.
+- `<image>.99,3B` stores 99 uint8 (row, column, class) triples. Zero triples are empty. (0,0,255) encodes class index zero at the origin, unreadable by older scripts. Keep class count, grid and image content fixed for existing labels. New labels include a companion `.99,3B.json` with the image SHA256, class count and grid. Copy or archive both files together. A mismatch blocks reuse. Verify legacy settings manually before editing older files without metadata. The first edit records the current settings. Use one editor at a time.
+- `<image>.rgb-v2-weightDigest-imageDigest.40,40,384e` stores a 32-byte checksum followed by disposable float16 features. Damaged caches are rebuilt. Legacy BGR caches are ignored. Restart when inputs change.
 
 Run `python -m unittest -v` for synthetic checks. Earlier scripts are historical. Version 2 lacks util.py. See [contributing](CONTRIBUTING.md).
 

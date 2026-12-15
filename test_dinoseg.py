@@ -143,3 +143,50 @@ class Workflow(unittest.TestCase):
             x = forward.call_args.args[0]
             self.assertAlmostEqual(x[0, 0, 0, 0].item(), 0.515 / 0.229, places=4)
             self.assertAlmostEqual(x[0, 2, 0, 0].item(), -0.406 / 0.225, places=4)
+
+    def test_label_context(self):
+        d.write_labels(self.a, {(1, 2): 1})
+        for key in ("CLS", "H", "W"):
+            with (
+                patch.object(d, key, getattr(d, key) + 1),
+                self.assertRaisesRegex(ValueError, "context changed"),
+            ):
+                d.Batch(self.paths)
+        self.a.write_bytes(self.b.read_bytes())
+        with self.assertRaisesRegex(ValueError, "context changed"):
+            d.Batch(self.paths)
+        self.assertEqual(d.labels_path(self.a).read_bytes()[:3], bytes([1, 2, 1]))
+
+    def test_legacy(self):
+        d.labels_path(self.a).write_bytes(bytes([1, 2, 1]) + bytes(294))
+        b = d.Batch(self.paths)
+        self.assertEqual(b.points[self.a], {(1, 2): 1})
+        b.edit(self.a, (1, 2), 0)
+        self.assertEqual(d.read_labels(self.a), {(1, 2): 0})
+        b.edit(self.a, (1, 2), None)
+        with patch.object(d, "CLS", 3):
+            d.Batch(self.paths).edit(self.a, (1, 2), 3)
+            self.assertEqual(d.read_labels(self.a), {(1, 2): 3})
+
+    def test_cache_corruption(self):
+        expected = d.features(self.a)
+        cache = next(self.root.glob("*.rgb-*"))
+        data = bytearray(cache.read_bytes())
+        data[-1] ^= 1
+        cache.write_bytes(data)
+        d.features.cache_clear()
+        self.assertTrue(torch.equal(expected, d.features(self.a)))
+        self.assertEqual(self.extract.call_count, 2)
+        d.features.cache_clear()
+        cache.write_bytes(b"truncated")
+        self.assertTrue(torch.equal(expected, d.features(self.a)))
+        self.assertEqual(self.extract.call_count, 3)
+
+    def test_external_edit(self):
+        first = d.Batch(self.paths)
+        second = d.Batch(self.paths)
+        first.edit(self.a, (3, 4), 0)
+        with self.assertRaisesRegex(ValueError, "changed on disk"):
+            second.edit(self.a, (1, 1), 1)
+        self.assertEqual(d.read_labels(self.a), {(3, 4): 0})
+        self.assertEqual(second.points[self.a], {})
