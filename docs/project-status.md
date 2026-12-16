@@ -90,3 +90,18 @@ python verify_board.py "$samples"
 Neither example measures production performance. For industrial evaluation,
 freeze the click protocol and use independent annotated images under varied
 lighting. Report per-image foreground IoU and Dice including failures.
+
+## PCA corner check
+
+[Original and rotated inputs projected separately](pca-corners.png). Each row
+shows the first three PCA components of the 40×40 L2-normalized patch grid
+mapped independently to RGB by per-channel min–max scaling. The right column
+uses the image rotated 180° before extraction. Input order is grape.jpg,
+dog.jpg from the sibling dinov23.cpp.py example folder, then 640×640 gray
+with RGB (128,128,128). Compare locations, not hues across independent fits.
+
+For grapes the strongest corner contrast moved from top right to bottom left
+(mean RGB distance to its three neighbors 86 and 84 on 8-bit channels).
+The dog showed no comparable corner spike. Uniform gray still produced a
+smooth spatial gradient. PCA highlights variation including position, not
+foreground probability. These examples do not show a fixed corrupt corner.
