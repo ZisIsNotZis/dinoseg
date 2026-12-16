@@ -165,6 +165,7 @@ with patch.object(app, "checkpoint", return_value="fixture"), patch.object(
         img[:, :, 2] = 255
         cv2.imwrite(str(self.a), img)
         with patch.object(d, "backbone") as model:
+            model.return_value.parameters.return_value = iter([torch.empty(0)])
             forward = model.return_value.forward_features
             forward.return_value = {"x_norm_patchtokens": torch.zeros(1, 1600, 384)}
             grid = extract_original(self.a)

@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 # dinoseg
 
-Label foreground and background on a few images and propagate patch labels across a batch using frozen DINOv3 features. This research tool targets recurring patterns in industrial inspection. Accuracy on real images is unmeasured.
+Label foreground and background on a few images and propagate patch labels across a batch using frozen DINOv3 features. This research tool targets recurring patterns in industrial inspection. Tested on public photographs. Industrial accuracy remains unmeasured.
 
 [Dashboard in Chinese](dashboard.html) · [Evidence and limits](docs/project-status.md)
 
@@ -23,6 +23,8 @@ export DINO_HUB="$PWD/dinov3"
 export DINO_WEIGHTS="$PWD/dinov3_vits16_pretrain_lvd1689m-08c60483.pth"
 python dinoseg3.py a.jpg b.jpg
 ```
+
+Feature extraction uses CUDA when available. Set `DINO_DEVICE=cpu` to force CPU. Press v to compare linear predictions if nearest neighbors miss large regions. See the [verification record](docs/project-status.md) for the exact checkpoint digest and photo tests.
 
 ## Review
 

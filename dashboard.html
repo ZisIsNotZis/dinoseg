@@ -8,8 +8,12 @@
 <header><b>dinoseg　/　工业视觉研究</b><small>2026-12-16 · 本地验证快照</small></header>
 <h1>点两处，另一张图会怎样？</h1>
 <p>质检图像多，逐张描边贵。我们想知道，同一类外观在不同位置出现时，能否只标几块前景和背景，就把整批图中值得复核的区域找出来。</p>
-<p><mark>真实权重待接入</mark>　交互、修订与批量导出已通过合成测试。</p>
-<figure>
+<p><mark>已实测 · RTX 5080 Laptop</mark>　5 个点标记第一张图，第二张图中棋盘的位置、大小和角度都变了。</p>
+<figure><svg viewBox="0 0 1320 570" role="img" aria-label="第二张照片的实际预测。最近邻只覆盖棋盘的一部分，线性探针覆盖更完整。"><g transform="translate(0 0)"><text x="0" y="45" fill="white" font-size="38">最近邻 · 0.334</text><g transform="translate(0 70)"><rect width="640" height="480" fill="#285454"/><path fill="#efb45a" d="M288 72h16v12H288ZM304 84h16v12H304ZM368 84h16v12H368ZM288 96h96v12H288ZM240 108h16v12H240ZM272 108h144v12H272ZM272 120h208v12H272ZM256 132h224v12H256ZM256 144h256v12H256ZM256 156h256v12H256ZM256 168h208v12H256ZM496 168h16v12H496ZM240 180h16v12H240ZM272 180h16v12H272ZM304 180h208v12H304ZM240 192h16v12H240ZM272 192h240v12H272ZM304 204h144v12H304ZM464 204h48v12H464ZM256 216h192v12H256ZM464 216h16v12H464ZM256 228h80v12H256ZM352 228h128v12H352ZM272 240h64v12H272ZM352 240h96v12H352ZM320 252h112v12H320ZM304 264h32v12H304ZM352 264h32v12H352ZM304 276h32v12H304ZM320 288h16v12H320ZM384 288h16v12H384Z"/><polygon points="192,40 610,117 467,412 221,364" fill="none" stroke="white" stroke-width="5"/></g></g><g transform="translate(680 0)"><text x="0" y="45" fill="white" font-size="38">线性探针 · 0.856</text><g transform="translate(0 70)"><rect width="640" height="480" fill="#285454"/><path fill="#efb45a" d="M256 36h64v12H256ZM336 36h32v12H336ZM192 48h128v12H192ZM336 48h80v12H336ZM432 48h16v12H432ZM192 60h272v12H192ZM480 60h48v12H480ZM192 72h272v12H192ZM496 72h64v12H496ZM192 84h384v12H192ZM192 96h384v12H192ZM192 108h416v12H192ZM192 120h416v12H192ZM192 132h416v12H192ZM192 144h400v12H192ZM192 156h400v12H192ZM192 168h400v12H192ZM208 180h368v12H208ZM208 192h368v12H208ZM208 204h368v12H208ZM208 216h352v12H208ZM208 228h352v12H208ZM208 240h352v12H208ZM208 252h336v12H208ZM208 264h336v12H208ZM240 276h304v12H240ZM240 288h288v12H240ZM224 300h304v12H224ZM224 312h288v12H224ZM240 324h16v12H240ZM288 324h224v12H288ZM256 336h224v12H256ZM256 348h48v12H256ZM320 348h176v12H320ZM288 360h16v12H288ZM320 360h96v12H320ZM448 360h48v12H448ZM304 372h64v12H304ZM400 372h80v12H400ZM368 384h80v12H368ZM432 396h32v12H432Z"/><polygon points="192,40 610,117 467,412 221,364" fill="none" stroke="white" stroke-width="5"/></g></g></svg>
+<figcaption>黄色是实际预测图块，白线是手工近似框出的棋盘印刷区。数字是预测与参考区域的交并比，越接近 1 越好。仅有一张目标图。</figcaption></figure>
+<section><h2>为什么漏掉一大片？</h2><div><strong>只去掉 0.8 门槛，最近邻的交并比从 0.334 升到 0.802。</strong><p>同样的五个点下，许多棋盘图块最像前景，却被门槛挡掉。去掉门槛也会多选背景。样本有限，保留默认门槛，遇到漏检可按 v 对照线性结果。</p></div></section>
+<section><h2>换成硬币呢？</h2><div><strong>4 个标注点 · 12 枚待查硬币</strong><p>把一张照片分成上下两幅。只在上半幅标记，最近邻命中下半幅 9 个硬币中心，线性探针命中 12 个。两者都正确排除了 12 个间隙点。中心点检查无法衡量轮廓质量。</p></div></section>
+<details><summary>查看合成对照如何排除位置记忆</summary><figure>
 <svg viewBox="0 0 740 230" role="img" aria-label="参考图左边标目标，右边标背景。另一张图交换两种特征位置，预测目标随之转到右侧。">
 <defs><pattern id="g" width="30" height="30" patternUnits="userSpaceOnUse"><path d="M30 0H0V30" stroke="#103b3c" stroke-width="2" fill="none"/></pattern></defs>
 <g fill="#fff" font-size="21"><text x="0" y="25">01　参考图 · 两次点击</text><text x="440" y="25">02　未标图 · 预测</text></g>
@@ -20,13 +24,13 @@
 <path d="M325 120H412l-14-13m14 13-14 13" stroke="#fff" stroke-width="3" fill="none"/>
 <g font-size="18" fill="white"><text x="0" y="213">目标</text><text x="246" y="213">背景</text><text x="440" y="213">背景</text><text x="690" y="213">目标</text></g></svg>
 <figcaption>合成对照示意 · 两种特征左右互换。若预测只记住坐标，第二张图就会全错。最近邻和线性探针都跟随特征换边，导出的 61 × 31 像素类别图逐点符合预期。</figcaption>
-</figure>
+</figure></details>
 <section><h2>从点击到掩码</h2><div><strong>640 × 640 输入 → 40 × 40 图块 → 每块 384 个数</strong>
 <p>默认把图像缩放为正方形。冻结的 DINOv3 负责描述外观，用户的点击决定哪些外观算目标。最近邻取最像的标注，余弦相似度低于 0.8 时归入背景。线性探针从点击中学习分类边界。</p>
 <p>按 v 切换两种结果，按 f 优先看线性分类器最不确定的图。原图大小的 PNG 由图块放大而来，细小缺陷可能消失。</p></div></section>
 <section><h2>证据到哪一步</h2><div><strong>9 项自动测试通过 · Python 3.12</strong><p>核对了通道顺序、跨图导出、标签容量、多类别和窗口操作。另测了旧标签升级、配置变化、外部修改和缓存损坏。新标签在重开时核对图片与设置，旧标签首次修改前需人工确认类别数与网格。真实 OpenCV 窗口接收了脚本注入的点击与按键。关闭窗口后，新进程在禁用特征提取的条件下重读缓存与标签，导出结果逐像素通过检查。没有人工操作或浏览器验收。</p>
 <p>默认每图特征缓存约 1.17 MiB。测试限制为单线程，临时样例无需训练分割网络。测试耗时为秒级，不代表真实特征提取速度。</p>
 <details><summary>如何复核</summary><code>DINO_TEST_WINDOW=1 python -m unittest -v</code><p>使用默认配置和图形桌面。省略环境变量可做无窗口测试。样例不需要真实权重。</p></details></div></section>
-<section><h2>尚未回答的问题</h2><div><strong>光照改变或零件变形时，少量点击还够吗？</strong><p>本机已构建官方模型结构，缺少获授权的 ViT-S/16 LVD-1689M 权重。指定服务未列出对应特征接口。尚无真实图像精度、吞吐或节省工时数据。</p><p>下一步需要获准的同款特征服务，或授权权重与本地推理许可。先在两张可公开图上验证修订和重开，再固定点击预算，在独立标注图上分别检查漏检、误检和边界。</p></div></section>
+<section><h2>尚未回答的问题</h2><div><strong>光照改变或零件变形时，少量点击还够吗？</strong><p>两组公开样例验证了本地 ViT-S/16 推理、修订和跨进程复用。硬币测试中 PyTorch 峰值分配约 116 MiB。原始权重取自附有 Meta 许可链接的公开镜像，完整摘要见验证记录。</p><p>工业场景仍需独立标注图和固定点击预算，按零件、光照和缺陷大小检查漏检、误检与边界。目前没有生产精度或节省工时的结论。</p></div></section>
 <footer><a href="README.zh-CN.md">使用与数据格式 ↗</a><a href="docs/project-status.md">验证记录 ↗</a><a href="test_dinoseg.py">测试源码 ↗</a></footer>
 </main></html>

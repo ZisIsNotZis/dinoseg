@@ -6,7 +6,7 @@
 
 # dinoseg
 
-在少数图上点击前景和背景，用冻结的 DINOv3 图块特征把标注传播到整批图像。适合探索工业质检中的重复外观。真实精度尚未测量。
+在少数图上点击前景和背景，用冻结的 DINOv3 图块特征把标注传播到整批图像。适合探索工业质检中的重复外观。已验证公开图像，工业精度尚未测量。
 
 [离线看板](dashboard.html) · [验证与限制](docs/project-status.md)
 
@@ -23,6 +23,8 @@ export DINO_HUB="$PWD/dinov3"
 export DINO_WEIGHTS="$PWD/dinov3_vits16_pretrain_lvd1689m-08c60483.pth"
 python dinoseg3.py a.jpg b.jpg
 ```
+
+默认用 CUDA 提取特征，未检测到 CUDA 时使用 CPU。可设置 `DINO_DEVICE=cpu`。按 v 对照线性结果，尤其在最近邻漏掉大片目标时。权重完整校验值和公开照片复核命令见[验证记录](docs/project-status.md)。
 
 ## 标注与复核
 

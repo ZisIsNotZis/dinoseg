@@ -106,8 +106,8 @@ def checkpoint():
         )
     with WEIGHTS.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if not digest.startswith("08c60483"):
-        raise ValueError("Expected ViT-S/16 LVD-1689M SHA256 prefix 08c60483")
+    if digest != "08c60483bc63c04f533611e34bf70b120eedb7240f469bc16e9e20bf344b941d":
+        raise ValueError("Expected ViT-S/16 LVD-1689M SHA256 08c60483…344b941d")
     return digest
 
 
@@ -120,9 +120,13 @@ def backbone():
 
     model = dinov3_vits16(pretrained=False)
     model.load_state_dict(torch.load(WEIGHTS, map_location="cpu", weights_only=True))
-    return model.requires_grad_(False).eval()
+    device = os.getenv("DINO_DEVICE") or (
+        "cuda" if torch.cuda.is_available() else "cpu"
+    )
+    return model.requires_grad_(False).eval().to(device)
 
 
+@torch.no_grad()
 def extract(path):
     rgb = cv2.cvtColor(image(path), cv2.COLOR_BGR2RGB)
     x = torch.from_numpy(rgb).permute(2, 0, 1)[None].float() / 255
@@ -130,11 +134,13 @@ def extract(path):
     x = (x - torch.tensor([0.485, 0.456, 0.406])[None, :, None, None]) / torch.tensor(
         [0.229, 0.224, 0.225]
     )[None, :, None, None]
+    model = backbone()
+    device = next(model.parameters()).device
     return (
-        backbone()
-        .forward_features(x)["x_norm_patchtokens"][0]
+        model.forward_features(x.to(device))["x_norm_patchtokens"][0]
         .reshape(H, W, 384)
         .half()
+        .cpu()
     )
 
 

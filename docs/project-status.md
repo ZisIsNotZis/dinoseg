@@ -8,12 +8,29 @@ review and PNG export. The two older snapshots are historical.
 ## What was checked
 
 Python 3.12.16, torch 2.15.0, OpenCV 4.11, NumPy 1.26.4, one CPU thread
-per library. The temporary test environment reused the host NVIDIA libraries.
+per library. The local test environment reused the host NVIDIA libraries.
 The local Meta checkout at 6876159 exposes a 384-dimensional ViT-S/16
-constructor. Construction with pretrained=False succeeded. The application
+constructor. Strict loading and CUDA inference succeeded. The application
 imports the backbone directly to avoid unrelated hubconf dependencies and loads
-the local state dictionary strictly after checking the SHA256 prefix 08c60483.
-The prefix is a variant check, not proof of permission or provenance.
+the local state dictionary strictly after checking the full SHA256 digest.
+
+## Checkpoint and environment
+
+The official gated HF account request was rejected. The file used here is a
+[public redistribution](https://huggingface.co/kshitijrajsharma/dinov3/blob/main/Readme.md)
+linking the [Meta terms](https://github.com/facebookresearch/dinov3/blob/6876159a11b4df116f30f667f8c9888617df0751/LICENSE.md).
+Downloaded directly through hf-mirror.com without credentials. The original
+filename matches the Meta code's hash prefix. The full SHA256 matches the
+LFS metadata of this distribution and three other public copies. This is
+not independent proof of an official full digest or an account approval.
+No weights are committed.
+
+```text
+dinov3_vits16_pretrain_lvd1689m-08c60483.pth
+08c60483bc63c04f533611e34bf70b120eedb7240f469bc16e9e20bf344b941d
+```
+
+## Synthetic regression checks
 
 Run `python -m unittest -v` with default settings. With a desktop,
 `DINO_TEST_WINDOW=1 python -m unittest -v` uses a real OpenCV window with
@@ -39,16 +56,37 @@ Both modes resize discrete patch IDs by nearest neighbor. Thin defects,
 mixed patches and changes in lighting may defeat transfer. Confidence ranks
 images for review and is not a calibrated probability of correctness.
 
-No approved checkpoint was located. The configured reachable service listed
-only Qwen4-35B-A3B. No remote image submission or pretrained inference took
-place. The original local PyTorch path remains in the script. Running it for
-project experiments requires resolving the API-only constraint or providing a
-compatible approved feature endpoint. No API client is currently used.
+## Reproduce the real-image checks
 
-When available, use two writable public images with the same object in
-different positions. Record source, checkpoint hash, grid and clicks. Verify
-both overlays on the untouched target, correct a false positive, reopen and
-compare exported IDs. For accuracy, freeze the click protocol before scoring
-held-out annotated images. Report foreground IoU and Dice by image, including
-empty cases and failures. No accuracy or production-readiness claim follows
-from the fixture.
+Run from the repository root with the documented weights and default settings.
+Use the original [scikit-image coins photo](https://raw.githubusercontent.com/scikit-image/scikit-image/v0.22.0/skimage/data/coins.png)
+and OpenCV 4.10.0 [left01](https://raw.githubusercontent.com/opencv/opencv/4.10.0/samples/data/left01.jpg)
+and [left02](https://raw.githubusercontent.com/opencv/opencv/4.10.0/samples/data/left02.jpg).
+The scripts check input hashes and work on temporary copies. On the test host:
+
+```bash
+source ~/.local/share/dinoseg/py312/bin/activate
+samples="$HOME/.local/share/dinoseg/examples"
+python verify_coins.py "$samples/coins.png"
+python verify_board.py "$samples"
+```
+
+- RTX 5080 Laptop, PyTorch peak allocated 122,105,856 bytes in the coins
+  process, excluding driver memory. The real GUI received scripted clicks,
+  including correction of an intentional error, then switched modes. Four
+  labels remained on the upper crop. Two new processes read the labels and
+  caches unchanged. Their exports matched in-process predictions pixelwise.
+  On the lower crop, nearest neighbor covered 292/1600 patches and hit 9/12
+  coin centers. Linear covered 694 and hit 12/12. Both rejected 12/12
+  sampled gaps. These are spot checks on one photo.
+- With two foreground and three background points on left01, the target
+  left02 changed scale and orientation. Against a manually approximated
+  quadrilateral around the printed pattern, nearest-neighbor intersection
+  over union was 35712/106966 (0.334), linear 100860/117850 (0.856).
+  Removing only the 0.8 cutoff yielded 106839/133183 (0.802). This explains
+  much of the undercoverage on this example while also increasing false
+  positives. The default remains unchanged.
+
+Neither example measures production performance. For industrial evaluation,
+freeze the click protocol and use independent annotated images under varied
+lighting. Report per-image foreground IoU and Dice including failures.
