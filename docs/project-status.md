@@ -105,3 +105,22 @@ For grapes the strongest corner contrast moved from top right to bottom left
 The dog showed no comparable corner spike. Uniform gray still produced a
 smooth spatial gradient. PCA highlights variation including position, not
 foreground probability. These examples do not show a fixed corrupt corner.
+
+## Shared PCA comparison against saved ggml output
+
+The rotation check alone cannot establish agreement between implementations.
+For dog.jpg and grape.jpg, compare the sibling example files
+`<image>dinov3vit.66,65,384f` with a fresh PyTorch forward pass using the
+same runner preprocessing (PIL RGB, BOX resize to 1040×1056, ImageNet
+normalization). Use float32 x_norm_patchtokens before L2 normalization.
+Fit three PCs on PyTorch patches per image. Apply the same mean, axes and
+per-channel PyTorch ranges to both arrays, before clipping or JPEG encoding.
+
+| Image | Mean patch cosine | Minimum patch cosine | Largest absolute corner channel difference on a 255 scale |
+|---|---:|---:|---:|
+| Dog | 0.9999962 | 0.9999397 | 0.1943 |
+| Grapes | 0.9999964 | 0.9998111 | 0.2539 |
+
+No visible corner discrepancy was reproduced on this pair. The saved ggml
+features were read directly. This does not verify other builds, inputs or
+the exact configuration of the historical report.
